@@ -1,0 +1,82 @@
+name: Build Windows app
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Portable exe + Setup.exe
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build FileForge.exe
+        run: pyinstaller --clean --noconfirm --workpath build/pyinstaller --distpath dist run/fileforge.spec
+
+      - name: Check the frozen app starts and answers the API
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath "dist\FileForge.exe" `
+                                -ArgumentList "--no-browser", "--port", "8799" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+              $r = Invoke-WebRequest -Uri "http://127.0.0.1:8799/api/ping" `
+                                     -UseBasicParsing -TimeoutSec 2
+              if ($r.StatusCode -eq 200) { $ok = $true; break }
+            } catch { }
+          }
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "FileForge.exe did not answer /api/ping within 60s" }
+          Write-Host "Smoke test passed: $($r.Content)"
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the installer
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" build\windows\FileForge.iss
+
+      - name: Collect files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item dist\FileForge.exe out\FileForge-portable.exe
+          Copy-Item build\windows\Output\FileForge-Setup.exe out\FileForge-Setup.exe
+          Get-ChildItem out | Format-Table Name, Length
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FileForge-Windows
+          if-no-files-found: error
+          path: |
+            out/FileForge-portable.exe
+            out/FileForge-Setup.exe
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/FileForge-portable.exe
+            out/FileForge-Setup.exe
+          generate_release_notes: true
