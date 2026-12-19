@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# PyInstaller
+build/fileforge/
+build/pyinstaller/
+dist/
+
+# Inno Setup output
+build/windows/Output/
+
+# OS
+.DS_Store
+Thumbs.db

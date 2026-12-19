@@ -8,15 +8,27 @@
 
 ## التشغيل السريع
 
-### ويندوز (بدون تثبيت أي شيء — نسخة محمولة)
-1. فك ضغط `FileForge-Windows.zip` في أي مكان (مثلاً `C:\FileForge`).
-2. دوس دبل كليك على **`Start FileForge.bat`**.
-3. المتصفح هيفتح على الواجهة تلقائيًا. لو ما فتحش، روح على `http://127.0.0.1:8760`.
+### ويندوز (Setup.exe — تثبيت عادي زي أي برنامج)
+1. دبل كليك على **`FileForge-Setup.exe`**.
+2. التثبيت لمستخدمك بس — **مش محتاج صلاحيات أدمن** ولا UAC.
+3. هيعمل اختصار في قائمة ابدأ (واختصار على الديسكتوب لو اخترت)، وبيتسطب في `%LOCALAPPDATA%\Programs\FileForge`، وبيتشال من Settings → Apps عادي.
+4. في الآخر بيسألك: لو LibreOffice أو FFmpeg مش موجودين، بيقولك ويقترح ينزّلهم (FFmpeg ينزّله لوحده، LibreOffice بيفتح صفحة التنزيل).
+5. أول تشغيل ممكن ياخد 5–10 ثوانٍ (ملف واحد بيتفك في الذاكرة).
 
-- **لإيقاف التطبيق:** من زر «إيقاف التطبيق» في آخر الصفحة، أو دبل كليك على `Stop FileForge.bat`.
-- **لو حصلت مشكلة:** شغّل `Start FileForge (console).bat` — هيعرض رسائل الخطأ في نافذة سوداء.
-- أول تشغيل ممكن ياخد 5–10 ثوانٍ.
-- التطبيق غير موقّع رقميًا، فممكن Windows SmartScreen يحذّرك: اضغط «More info» → «Run anyway».
+- التطبيق غير موقّع رقميًا، فـ Windows SmartScreen هيحذّرك أول مرة: اضغط **More info** → **Run anyway**.
+- عايز نسخة من غير تثبيت؟ `FileForge-portable.exe` بيشتغل لوحده من أي فولدر.
+
+### بناء `FileForge-Setup.exe` بنفسك
+
+**الطريقة الأولى — من غير ما يكون عندك ويندوز (GitHub):**
+1. اعمل ريبو على GitHub وارفع المشروع.
+2. `git tag v1.0.0 && git push origin v1.0.0` (أو من تبويب Actions اضغط Run workflow).
+3. استنى 5–10 دقايق، وبعدين نزّل `FileForge-Setup.exe` و`FileForge-portable.exe` من صفحة الـ Release أو من Artifacts في آخر Run.
+
+**الطريقة التانية — على ويندوز عندك:**
+1. نزّل [Python 3.10+](https://www.python.org/downloads/) وعلّم على «Add Python to PATH».
+2. نزّل [Inno Setup 6](https://jrsoftware.org/isdl.php).
+3. دبل كليك على `build\windows\build.bat` واستنى. الناتج: `dist\FileForge.exe` و `build\windows\Output\FileForge-Setup.exe`.
 
 ### ماك / لينكس (من المصدر)
 ```bash
@@ -106,7 +118,7 @@ FileForge.exe --host 0.0.0.0
 
 ## Run
 
-- **Windows:** unzip `FileForge-Windows.zip`, run `FileForge.exe`. The UI opens at `http://127.0.0.1:8760`.
+- **Windows:** run `FileForge-Setup.exe`. Per-user install, no admin rights. Start Menu shortcut, optional desktop shortcut, uninstaller in Settings > Apps. It checks for LibreOffice and FFmpeg at the end and offers to download them. `FileForge-portable.exe` runs with no install at all.
 - **macOS / Linux (from source):**
   ```bash
   python3 -m venv .venv && source .venv/bin/activate
@@ -124,10 +136,20 @@ FileForge.exe --host 0.0.0.0
 ## CLI
 
 ```
-run.py [--port 8760] [--host 127.0.0.1] [--no-browser]
+run.py [--port 8760] [--host 127.0.0.1] [--no-browser] [--install-ffmpeg]
 ```
 
 Use `--host 0.0.0.0` to convert from your phone on the same Wi-Fi.
+
+## Build the Windows installer
+
+**Without a Windows machine (GitHub Actions):** push a tag (`git tag v1.0.0 && git push origin v1.0.0`) or run the `Build Windows app` workflow manually. It builds `FileForge-portable.exe` and `FileForge-Setup.exe` and attaches them to the release / the run artifacts.
+
+**On Windows:** install Python 3.10+ and Inno Setup 6, then double-click `build\windows\build.bat`.
+
+Output: `dist\FileForge.exe` (PyInstaller one-file) and `build\windows\Output\FileForge-Setup.exe` (Inno Setup).
+
+The exe is not code-signed, so SmartScreen shows a warning on first run. LibreOffice cannot be bundled (too large); it stays optional and the installer offers to download it.
 
 ## Privacy
 
