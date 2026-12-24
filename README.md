@@ -97,6 +97,8 @@ FileForge.exe --host 0.0.0.0
 - لا يوجد أي رفع للسيرفرات: التحويل يتم داخل العملية نفسها على جهازك.
 - الملفات المؤقتة تُخزَّن في `~/.fileforge/work` وتُحذف تلقائيًا بعد 6 ساعات.
 - التطبيق يفتح منفذًا محليًا فقط (127.0.0.1) افتراضيًا.
+- الـAPI يرفض أي طلب من موقع آخر (فحص Origin)، وإغلاق التطبيق أو فتح مجلد النتائج يحتاج توكن جلسة يُولَّد مع كل تشغيل.
+- حد الرفع الافتراضي 2 GB للملف (يمكن تغييره بـ `FILEFORGE_MAX_UPLOAD_MB`).
 
 ---
 
@@ -154,3 +156,4 @@ The exe is not code-signed, so SmartScreen shows a warning on first run. LibreOf
 ## Privacy
 
 Nothing is uploaded. Temporary files live in `~/.fileforge/work` and are purged after 6 hours.
+The API rejects cross-origin requests (Origin check); shutdown/reveal require a per-run session token. Default upload cap is 2 GB per file (`FILEFORGE_MAX_UPLOAD_MB` overrides).

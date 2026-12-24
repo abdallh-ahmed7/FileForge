@@ -1,9 +1,11 @@
 """Local HTTP server: REST API + static UI."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import mimetypes
 import os
+import secrets
 import socket
 import sys
 import threading
@@ -18,6 +20,15 @@ from . import config, jobs, kinds
 
 STORE: jobs.Store | None = None
 STATIC_DIR: Path = config.web_dir()
+
+# Per-run token guarding /api/shutdown and /api/reveal. It is handed to the
+# UI as a SameSite=Strict cookie when index.html is served, so only pages
+# served by this server can present it; other websites cannot read or send it.
+SESSION_TOKEN = secrets.token_urlsafe(32)
+TOKEN_COOKIE = "ff_token"
+
+# Uploads larger than this are rejected (override: FILEFORGE_MAX_UPLOAD_MB).
+MAX_UPLOAD_BYTES = int(os.environ.get("FILEFORGE_MAX_UPLOAD_MB", "2048")) * 1024 * 1024
 
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 LINK_URLS = {
@@ -82,11 +93,56 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_file(self, path: Path, download_name: str | None = None):
+    # ------------------------------------------------------------ security --
+    def _same_origin(self) -> bool:
+        """True unless the request provably comes from another website.
+
+        Browsers always send Origin on POST and on cross-origin requests, so
+        a present-but-foreign Origin (or Sec-Fetch-Site: cross-site) means a
+        page on some other site is calling this local API: reject it. The UI
+        is served from this same origin, so its Origin matches Host exactly.
+        Requests with no Origin (curl, typing the URL) are not browser-driven
+        cross-site calls and are allowed through to the endpoint checks.
+        """
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            return False
+        # DNS-rebinding guard: only answer to localhost / IP-literal hosts,
+        # never to a public hostname that happens to resolve here.
+        host = (self.headers.get("Host", "").rsplit(":", 1)[0]
+                .strip("[]").lower())
+        if host not in ("localhost",):
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                return False
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        parsed = urllib.parse.urlparse(origin)
+        return parsed.scheme == "http" and parsed.netloc == self.headers.get("Host", "")
+
+    def _has_token(self) -> bool:
+        presented = self.headers.get("X-FileForge-Token", "")
+        if not presented:
+            for part in self.headers.get("Cookie", "").split(";"):
+                name, _, value = part.strip().partition("=")
+                if name == TOKEN_COOKIE:
+                    presented = value
+                    break
+        return bool(presented) and secrets.compare_digest(presented, SESSION_TOKEN)
+
+    def _guard_api(self) -> bool:
+        """Reject cross-site API calls. Returns False if already answered."""
+        if self._same_origin():
+            return True
+        self.close_connection = True  # request body (if any) stays unread
+        self._send_json({"error": "forbidden: cross-origin request"}, 403)
+        return False
+
+    def _send_file(self, path: Path, download_name: str | None = None, extra_headers=None):
         if not path or not path.exists():
             self._send_json({"error": "not found"}, 404)
             return
@@ -101,7 +157,8 @@ class Handler(BaseHTTPRequestHandler):
                 "Content-Disposition",
                 f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quoted}",
             )
-        self.send_header("Access-Control-Allow-Origin", "*")
+        for name, value in extra_headers or ():
+            self.send_header(name, value)
         self.end_headers()
         with open(path, "rb") as fh:
             while True:
@@ -121,6 +178,8 @@ class Handler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(parsed.query)
 
         try:
+            if path.startswith("/api/") and not self._guard_api():
+                return None
             if path == "/api/info":
                 return self._send_json(self._info())
             if path == "/api/job":
@@ -170,7 +229,11 @@ class Handler(BaseHTTPRequestHandler):
             target = target / "index.html"
         if not target.exists():
             target = STATIC_DIR / "index.html"
-        return self._send_file(target)
+        headers = None
+        if target == STATIC_DIR / "index.html":
+            headers = [("Set-Cookie",
+                        f"{TOKEN_COOKIE}={SESSION_TOKEN}; Path=/; SameSite=Strict; HttpOnly")]
+        return self._send_file(target, extra_headers=headers)
 
     # ----------------------------------------------------------------- POST --
     def do_POST(self):
@@ -178,6 +241,10 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
         try:
+            if not self._guard_api():
+                return None
+            if path in ("/api/shutdown", "/api/reveal") and not self._has_token():
+                return self._send_json({"error": "forbidden: missing session token"}, 403)
             if path == "/api/upload":
                 return self._handle_upload(query)
             if path == "/api/convert":
@@ -215,9 +282,16 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_upload(self, query):
         name = (query.get("name") or [""])[0] or "file.bin"
         name = urllib.parse.unquote(name)
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._send_json({"error": "طلب غير صالح"}, 400)
         if not length:
             return self._send_json({"error": "ملف فارغ"}, 400)
+        if length > MAX_UPLOAD_BYTES:
+            self.close_connection = True  # body is not read
+            return self._send_json(
+                {"error": f"الملف أكبر من الحد الأقصى ({MAX_UPLOAD_BYTES // (1024 * 1024)} MB)"}, 413)
         safe = Path(name).name
         suffix = "." + kinds.ext_of(safe) if kinds.ext_of(safe) else ".bin"
         import uuid
@@ -241,11 +315,15 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ misc --
     def do_OPTIONS(self):
+        # The UI is same-origin and needs no CORS grant; foreign sites get none.
+        if not self._same_origin():
+            return self._send_json({"error": "forbidden: cross-origin request"}, 403)
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-FileForge-Token")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        self.send_header("Content-Length", "0")
         self.end_headers()
+        return None
 
     def _info(self):
         formats = {}
@@ -341,6 +419,9 @@ def run(host: str = "127.0.0.1", port: int = 8760, open_browser: bool = True) ->
         print(f"\n  {config.APP_NAME} {config.VERSION}\n  {url}\n  (Ctrl+C to stop)\n", flush=True)
     except Exception:
         pass
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        print("  WARNING: bound to a non-localhost interface; anyone on this "
+              "network can use the converter API.", flush=True)
     if open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
